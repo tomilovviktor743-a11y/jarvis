@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.TextToSpeech;
 import android.text.InputType;
 import android.view.Gravity;
@@ -63,16 +64,15 @@ public class MainActivity extends Activity {
     private EditText messageInput;
     private SpeechRecognizer speechRecognizer;
     private TextToSpeech textToSpeech;
+    private boolean textToSpeechInitialized;
+    private boolean textToSpeechReady;
+    private String pendingSpeech;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         buildScreen();
-        textToSpeech = new TextToSpeech(this, status -> {
-            if (status == TextToSpeech.SUCCESS) {
-                textToSpeech.setLanguage(new Locale("ru", "RU"));
-            }
-        });
+        initializeTextToSpeech();
         addMessage("Jarvis", "Привет! Нажми на микрофон или напиши сообщение. "
                 + "Например: «открой карты», «позвони +7…» или «смс +7… Привет».");
         if (loadApiKey() == null) {
@@ -99,6 +99,12 @@ public class MainActivity extends Activity {
         settings.setText("Ключ ИИ");
         settings.setOnClickListener(view -> showApiKeyDialog());
         header.addView(settings);
+
+        Button testVoice = new Button(this);
+        testVoice.setText("🔊 Проверить");
+        testVoice.setOnClickListener(view -> speakReply(
+                "Привет! Я Jarvis. Теперь я могу говорить с тобой."));
+        header.addView(testVoice);
         root.addView(header);
 
         scrollView = new ScrollView(this);
@@ -147,6 +153,75 @@ public class MainActivity extends Activity {
         scrollView.post(() -> scrollView.fullScroll(View.FOCUS_DOWN));
     }
 
+    private void initializeTextToSpeech() {
+        textToSpeech = new TextToSpeech(this, status -> {
+            textToSpeechInitialized = true;
+            if (status != TextToSpeech.SUCCESS) {
+                textToSpeechReady = false;
+                pendingSpeech = null;
+                runOnUiThread(() -> addMessage("Jarvis", "Синтез речи Android не запустился. "
+                        + "Установи или включи приложение «Синтез речи Google» в настройках телефона."));
+                return;
+            }
+
+            int languageStatus = textToSpeech.setLanguage(Locale.forLanguageTag("ru-RU"));
+            if (languageStatus == TextToSpeech.LANG_MISSING_DATA
+                    || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
+                textToSpeechReady = false;
+                pendingSpeech = null;
+                runOnUiThread(() -> addMessage("Jarvis", "На телефоне нет русского голоса. "
+                        + "Установи голосовые данные русского языка в настройках синтеза речи."));
+                return;
+            }
+
+            textToSpeech.setSpeechRate(1.0f);
+            textToSpeech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String utteranceId) { }
+
+                @Override
+                public void onDone(String utteranceId) { }
+
+                @Override
+                public void onError(String utteranceId) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                            "Не удалось воспроизвести речь. Проверь громкость и голосовой движок.",
+                            Toast.LENGTH_LONG).show());
+                }
+            });
+            textToSpeechReady = true;
+            if (pendingSpeech != null) {
+                String text = pendingSpeech;
+                pendingSpeech = null;
+                speakReply(text);
+            }
+        });
+    }
+
+    private void reply(String text) {
+        addMessage("Jarvis", text);
+        speakReply(text);
+    }
+
+    private void speakReply(String text) {
+        if (!textToSpeechInitialized) {
+            pendingSpeech = text;
+            return;
+        }
+        if (!textToSpeechReady || textToSpeech == null) {
+            Toast.makeText(this, "Установи русский голос в настройках синтеза речи Android.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        int result = textToSpeech.speak(text, TextToSpeech.QUEUE_FLUSH,
+                null, "jarvis-" + System.nanoTime());
+        if (result == TextToSpeech.ERROR) {
+            Toast.makeText(this, "Не удалось запустить голос. Проверь синтез речи в настройках.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void sendMessage() {
         String text = messageInput.getText().toString().trim();
         if (text.isEmpty()) {
@@ -160,7 +235,7 @@ public class MainActivity extends Activity {
 
         String apiKey = loadApiKey();
         if (apiKey == null || apiKey.isEmpty()) {
-            addMessage("Jarvis", "Сначала добавь ключ Gemini через кнопку «Ключ ИИ».");
+            reply("Сначала добавь ключ Gemini через кнопку «Ключ ИИ».");
             showApiKeyDialog();
             return;
         }
@@ -168,14 +243,9 @@ public class MainActivity extends Activity {
         networkExecutor.execute(() -> {
             try {
                 String answer = askGemini(apiKey, text);
-                runOnUiThread(() -> {
-                    addMessage("Jarvis", answer);
-                    if (textToSpeech != null) {
-                        textToSpeech.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply");
-                    }
-                });
+                runOnUiThread(() -> reply(answer));
             } catch (Exception exception) {
-                runOnUiThread(() -> addMessage("Jarvis",
+                runOnUiThread(() -> reply(
                         "Не удалось получить ответ от ИИ: " + exception.getMessage()));
             }
         });
@@ -191,9 +261,9 @@ public class MainActivity extends Activity {
                     Uri.parse("https://www.google.com/search?q=" + query));
             if (searchIntent.resolveActivity(getPackageManager()) != null) {
                 startActivity(searchIntent);
-                addMessage("Jarvis", "Открыл результаты поиска в браузере.");
+                reply("Открыл результаты поиска в браузере.");
             } else {
-                addMessage("Jarvis", "Не удалось открыть браузер на этом устройстве.");
+                reply("Не удалось открыть браузер на этом устройстве.");
             }
             return true;
         }
@@ -204,7 +274,7 @@ public class MainActivity extends Activity {
         if (callMatcher.matches()) {
             String number = callMatcher.group(1).replaceAll("[^+0-9]", "");
             startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + number)));
-            addMessage("Jarvis", "Открыл набор номера. Подтверди звонок в приложении телефона.");
+            reply("Открыл набор номера. Подтверди звонок в приложении телефона.");
             return true;
         }
 
@@ -216,7 +286,7 @@ public class MainActivity extends Activity {
             Intent intent = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + number));
             intent.putExtra("sms_body", smsMatcher.group(2));
             startActivity(intent);
-            addMessage("Jarvis", "Открыл SMS с черновиком. Проверь и отправь его сам.");
+            reply("Открыл SMS с черновиком. Проверь и отправь его сам.");
             return true;
         }
 
@@ -236,11 +306,11 @@ public class MainActivity extends Activity {
                     launch.addCategory(Intent.CATEGORY_LAUNCHER);
                     launch.setClassName(app.activityInfo.packageName, app.activityInfo.name);
                     startActivity(launch);
-                    addMessage("Jarvis", "Открываю приложение «" + app.loadLabel(getPackageManager()) + "».");
+                    reply("Открываю приложение «" + app.loadLabel(getPackageManager()) + "».");
                     return true;
                 }
             }
-            addMessage("Jarvis", "Не нашёл приложение «" + appMatcher.group(1) + "».");
+            reply("Не нашёл приложение «" + appMatcher.group(1) + "».");
             return true;
         }
         return false;
