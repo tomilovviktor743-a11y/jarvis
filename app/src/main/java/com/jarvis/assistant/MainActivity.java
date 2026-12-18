@@ -182,6 +182,22 @@ public class MainActivity extends Activity {
     }
 
     private boolean handleDeviceCommand(String text) {
+        Matcher searchMatcher = Pattern.compile(
+                "^(?:найди|поищи)\\s+(?:в\\s+)?(?:интернете|сети)\\s+(.+)$",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(text);
+        if (searchMatcher.matches()) {
+            String query = Uri.encode(searchMatcher.group(1).trim());
+            Intent searchIntent = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com/search?q=" + query));
+            if (searchIntent.resolveActivity(getPackageManager()) != null) {
+                startActivity(searchIntent);
+                addMessage("Jarvis", "Открыл результаты поиска в браузере.");
+            } else {
+                addMessage("Jarvis", "Не удалось открыть браузер на этом устройстве.");
+            }
+            return true;
+        }
+
         Matcher callMatcher = Pattern.compile(
                 "^(?:позвони|набери|вызови)\\s+([+0-9][+0-9()\\- ]{4,})$",
                 Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(text);
